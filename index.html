@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Realtime Drawing with Cursors 🎨</title>
+<title>Realtime Drawing Multiplayer 🎨</title>
 <style>
 body, html { margin:0; padding:0; height:100%; font-family:'Segoe UI', sans-serif; background:#1e1e2f; color:white; overflow:hidden; }
 #nameScreen, #gameScreen { position:absolute; top:0; left:0; width:100%; height:100%; }
@@ -17,7 +17,7 @@ canvas { background:#fff; display:block; margin:auto; touch-action:none; }
 
 #tools { display:flex; justify-content:center; align-items:center; padding:10px; gap:10px; }
 button,input[type=color],input[type=range] { padding:5px; border:none; border-radius:5px; cursor:pointer; }
-.cursorLabel { position:absolute; font-size:0.8rem; font-weight:bold; color:white; text-shadow: 0 0 2px black; pointer-events:none; }
+.cursorLabel { position:absolute; font-size:0.8rem; font-weight:bold; color:white; text-shadow: 0 0 3px black; pointer-events:none; }
 </style>
 </head>
 <body>
@@ -30,7 +30,7 @@ button,input[type=color],input[type=range] { padding:5px; border:none; border-ra
 
 <div id="gameScreen">
   <div id="canvasContainer">
-    <canvas id="drawCanvas" width="800" height="600"></canvas>
+    <canvas id="drawCanvas"></canvas>
   </div>
   <div id="tools">
     <input type="color" id="colorPicker" value="#000000"/>
@@ -73,8 +73,17 @@ const canvasContainer = document.getElementById('canvasContainer');
 let nickname = "";
 let drawing = false;
 let lastX=0, lastY=0;
-let playerId = Date.now(); // unique id
-let cursors = {}; // other players cursors
+let playerId = Date.now();
+let cursors = {}; // store other players cursors
+let cursorData = {x:0,y:0,color:"#000000",name:""}; // your own cursor
+
+// ----- Canvas size -----
+function resizeCanvas(){
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight - 60; // leave space for tools
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
 
 // ----- Enter Game -----
 enterBtn.addEventListener("click", ()=>{
@@ -89,8 +98,12 @@ enterBtn.addEventListener("click", ()=>{
 // ----- Initialize Player in Firebase -----
 function initPlayer(){
   const playerRef = db.ref('players/'+playerId);
-  playerRef.set({name:nickname,x:0,y:0});
+  cursorData.name = nickname;
+  playerRef.set(cursorData);
   playerRef.onDisconnect().remove();
+
+  // update cursor every 50ms even if idle
+  setInterval(()=>{ sendCursor(cursorData.x,cursorData.y); },50);
 }
 
 // ----- Draw function -----
@@ -107,12 +120,17 @@ function draw(x,y,color,size){
 }
 
 // ----- Mouse / Touch Events -----
-canvas.addEventListener('mousedown', e=>{drawing=true; lastX=e.offsetX; lastY=e.offsetY;});
+function updateCursorPos(x,y){
+  cursorData.x = x;
+  cursorData.y = y;
+}
+
+canvas.addEventListener('mousedown', e=>{drawing=true; lastX=e.offsetX; lastY=e.offsetY; updateCursorPos(e.offsetX,e.offsetY);});
 canvas.addEventListener('mousemove', e=>{
+  updateCursorPos(e.offsetX,e.offsetY);
   if(!drawing) return;
   draw(e.offsetX,e.offsetY,colorPicker.value,brushSize.value);
   sendStroke(e.offsetX,e.offsetY,colorPicker.value,brushSize.value);
-  sendCursor(e.offsetX,e.offsetY);
 });
 canvas.addEventListener('mouseup', e=>drawing=false);
 canvas.addEventListener('mouseout', e=>drawing=false);
@@ -123,6 +141,7 @@ canvas.addEventListener('touchstart', e=>{
   const rect=canvas.getBoundingClientRect();
   lastX=e.touches[0].clientX-rect.left;
   lastY=e.touches[0].clientY-rect.top;
+  updateCursorPos(lastX,lastY);
 });
 canvas.addEventListener('touchmove', e=>{
   e.preventDefault();
@@ -130,9 +149,9 @@ canvas.addEventListener('touchmove', e=>{
   const rect=canvas.getBoundingClientRect();
   const x=e.touches[0].clientX-rect.left;
   const y=e.touches[0].clientY-rect.top;
+  updateCursorPos(x,y);
   draw(x,y,colorPicker.value,brushSize.value);
   sendStroke(x,y,colorPicker.value,brushSize.value);
-  sendCursor(x,y);
 });
 canvas.addEventListener('touchend', e=>drawing=false);
 
@@ -159,33 +178,42 @@ clearBtn.addEventListener('click', ()=>{
 
 // ----- Cursor System -----
 function sendCursor(x,y){
-  db.ref('players/'+playerId).update({x,y});
+  db.ref('players/'+playerId).update({x,y,color:colorPicker.value,name:nickname});
 }
 
-// Listen to players
-db.ref('players').on('value', snapshot=>{
-  const players = snapshot.val()||{};
-  // remove old cursors
-  for(let id in cursors){
-    if(!players[id]){
-      if(cursors[id].label) cursors[id].label.remove();
-      delete cursors[id];
+// Smooth render cursors continuously
+function renderCursors(){
+  const playersRef = db.ref('players');
+  playersRef.once('value', snapshot=>{
+    const players = snapshot.val()||{};
+    // remove old labels
+    for(let id in cursors){
+      if(!players[id]){
+        cursors[id].label.remove();
+        delete cursors[id];
+      }
     }
-  }
-  for(let id in players){
-    if(id===playerId) continue; // skip self
-    const p = players[id];
-    if(!cursors[id]){
-      const label = document.createElement('div');
-      label.className='cursorLabel';
-      label.textContent = p.name;
-      canvasContainer.appendChild(label);
-      cursors[id]={label};
+    // draw cursors
+    for(let id in players){
+      const p = players[id];
+      if(!cursors[id]){
+        const label = document.createElement('div');
+        label.className='cursorLabel';
+        label.textContent=p.name;
+        canvasContainer.appendChild(label);
+        cursors[id]={label,x:p.x,y:p.y};
+      }
+      // smooth movement
+      cursors[id].x += (p.x - cursors[id].x)*0.3;
+      cursors[id].y += (p.y - cursors[id].y)*0.3;
+      cursors[id].label.style.left = cursors[id].x + 'px';
+      cursors[id].label.style.top = (cursors[id].y - 20) + 'px';
+      cursors[id].label.style.color = p.color;
     }
-    cursors[id].label.style.left = p.x+'px';
-    cursors[id].label.style.top = (p.y-20)+'px';
-  }
-});
+  });
+  requestAnimationFrame(renderCursors);
+}
+renderCursors();
 </script>
 </body>
 </html>
