@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Realtime Drawing with Cursors 🎨</title>
+<style>
+body, html { margin:0; padding:0; height:100%; font-family:'Segoe UI', sans-serif; background:#1e1e2f; color:white; overflow:hidden; }
+#nameScreen, #gameScreen { position:absolute; top:0; left:0; width:100%; height:100%; }
+#nameScreen { display:flex; flex-direction:column; justify-content:center; align-items:center; background:#1e1e2f; color:white; }
+#nameScreen input { padding:10px; font-size:1rem; border-radius:5px; border:none; margin-bottom:10px; }
+#nameScreen button { padding:10px 20px; border:none; border-radius:5px; background:#2d9cdb; color:white; font-size:1rem; cursor:pointer; }
+
+#gameScreen { display:none; flex-direction:column; height:100%; }
+#canvasContainer { flex:1; position:relative; }
+canvas { background:#fff; display:block; margin:auto; touch-action:none; }
+
+#tools { display:flex; justify-content:center; align-items:center; padding:10px; gap:10px; }
+button,input[type=color],input[type=range] { padding:5px; border:none; border-radius:5px; cursor:pointer; }
+.cursorLabel { position:absolute; font-size:0.8rem; font-weight:bold; color:white; text-shadow: 0 0 2px black; pointer-events:none; }
+</style>
+</head>
+<body>
+
+<div id="nameScreen">
+  <h2>Enter Your Name</h2>
+  <input type="text" id="nameInput" placeholder="Your name"/>
+  <button id="enterBtn">Enter Game</button>
+</div>
+
+<div id="gameScreen">
+  <div id="canvasContainer">
+    <canvas id="drawCanvas" width="800" height="600"></canvas>
+  </div>
+  <div id="tools">
+    <input type="color" id="colorPicker" value="#000000"/>
+    <input type="range" id="brushSize" min="1" max="20" value="5"/>
+    <button id="clearBtn">Clear ✖</button>
+  </div>
+</div>
+
+<!-- Firebase SDK -->
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+
+<script>
+// ----- Firebase Setup -----
+const firebaseConfig = {
+  apiKey: "YOUR_API_KEY",
+  authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+  databaseURL: "https://YOUR_PROJECT_ID-default-rtdb.firebaseio.com",
+  projectId: "YOUR_PROJECT_ID",
+  storageBucket: "YOUR_PROJECT_ID.appspot.com",
+  messagingSenderId: "SENDER_ID",
+  appId: "APP_ID"
+};
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+
+// ----- DOM Elements -----
+const nameScreen = document.getElementById("nameScreen");
+const gameScreen = document.getElementById("gameScreen");
+const nameInput = document.getElementById("nameInput");
+const enterBtn = document.getElementById("enterBtn");
+
+const canvas = document.getElementById('drawCanvas');
+const ctx = canvas.getContext('2d');
+const colorPicker = document.getElementById('colorPicker');
+const brushSize = document.getElementById('brushSize');
+const clearBtn = document.getElementById('clearBtn');
+const canvasContainer = document.getElementById('canvasContainer');
+
+let nickname = "";
+let drawing = false;
+let lastX=0, lastY=0;
+let playerId = Date.now(); // unique id
+let cursors = {}; // other players cursors
+
+// ----- Enter Game -----
+enterBtn.addEventListener("click", ()=>{
+  const name = nameInput.value.trim();
+  if(!name) return alert("Enter a name!");
+  nickname = name;
+  nameScreen.style.display = "none";
+  gameScreen.style.display = "flex";
+  initPlayer();
+});
+
+// ----- Initialize Player in Firebase -----
+function initPlayer(){
+  const playerRef = db.ref('players/'+playerId);
+  playerRef.set({name:nickname,x:0,y:0});
+  playerRef.onDisconnect().remove();
+}
+
+// ----- Draw function -----
+function draw(x,y,color,size){
+  ctx.strokeStyle=color;
+  ctx.lineWidth=size;
+  ctx.lineJoin='round';
+  ctx.lineCap='round';
+  ctx.beginPath();
+  ctx.moveTo(lastX,lastY);
+  ctx.lineTo(x,y);
+  ctx.stroke();
+  lastX=x; lastY=y;
+}
+
+// ----- Mouse / Touch Events -----
+canvas.addEventListener('mousedown', e=>{drawing=true; lastX=e.offsetX; lastY=e.offsetY;});
+canvas.addEventListener('mousemove', e=>{
+  if(!drawing) return;
+  draw(e.offsetX,e.offsetY,colorPicker.value,brushSize.value);
+  sendStroke(e.offsetX,e.offsetY,colorPicker.value,brushSize.value);
+  sendCursor(e.offsetX,e.offsetY);
+});
+canvas.addEventListener('mouseup', e=>drawing=false);
+canvas.addEventListener('mouseout', e=>drawing=false);
+
+canvas.addEventListener('touchstart', e=>{
+  e.preventDefault();
+  drawing=true;
+  const rect=canvas.getBoundingClientRect();
+  lastX=e.touches[0].clientX-rect.left;
+  lastY=e.touches[0].clientY-rect.top;
+});
+canvas.addEventListener('touchmove', e=>{
+  e.preventDefault();
+  if(!drawing) return;
+  const rect=canvas.getBoundingClientRect();
+  const x=e.touches[0].clientX-rect.left;
+  const y=e.touches[0].clientY-rect.top;
+  draw(x,y,colorPicker.value,brushSize.value);
+  sendStroke(x,y,colorPicker.value,brushSize.value);
+  sendCursor(x,y);
+});
+canvas.addEventListener('touchend', e=>drawing=false);
+
+// ----- Firebase: Send Stroke -----
+function sendStroke(x,y,color,size){
+  db.ref('strokes').push({x,y,color,size,playerId});
+}
+
+// Listen to strokes
+db.ref('strokes').on('child_added', snapshot=>{
+  const data = snapshot.val();
+  if(data.playerId===playerId) return;
+  const tempX=lastX,tempY=lastY;
+  lastX=data.x; lastY=data.y;
+  draw(data.x,data.y,data.color,data.size);
+  lastX=tempX; lastY=tempY;
+});
+
+// ----- Clear -----
+clearBtn.addEventListener('click', ()=>{
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  db.ref('strokes').remove();
+});
+
+// ----- Cursor System -----
+function sendCursor(x,y){
+  db.ref('players/'+playerId).update({x,y});
+}
+
+// Listen to players
+db.ref('players').on('value', snapshot=>{
+  const players = snapshot.val()||{};
+  // remove old cursors
+  for(let id in cursors){
+    if(!players[id]){
+      if(cursors[id].label) cursors[id].label.remove();
+      delete cursors[id];
+    }
+  }
+  for(let id in players){
+    if(id===playerId) continue; // skip self
+    const p = players[id];
+    if(!cursors[id]){
+      const label = document.createElement('div');
+      label.className='cursorLabel';
+      label.textContent = p.name;
+      canvasContainer.appendChild(label);
+      cursors[id]={label};
+    }
+    cursors[id].label.style.left = p.x+'px';
+    cursors[id].label.style.top = (p.y-20)+'px';
+  }
+});
+</script>
+</body>
+</html>
